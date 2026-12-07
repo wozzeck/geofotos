@@ -33,6 +33,7 @@ const ICONS = {
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   zoom: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M11 8v6M8 11h6"/>',
   list: '<path d="M9 6h12M9 12h12M9 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l.8 12.2A2 2 0 0 0 9.3 21h5.4a2 2 0 0 0 2-1.8L17.5 7M10 11v6M14 11v6"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
 };
 const svg = n => `<svg class="ic" viewBox="0 0 24 24" ${n === 'play' ? 'fill="currentColor" stroke="none"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'} aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -311,8 +312,10 @@ function renderStats() {
   const n = S.items.length, loc = S.items.filter(i => i.lat != null).length;
   const hidden = n - S.visible.length;
   $('#stats').innerHTML = !S.dir ? '' : `<span><b>${n}</b> elementos</span><span class="loc">${loc} con ubicación</span><span class="noloc">${n - loc} sin ubicación</span>`
-    + (hidden ? `<span>${hidden} ocultos</span>` : '') + (S.selected.size ? `<span><b>${S.selected.size}</b> seleccionados</span>` : '');
+    + (hidden ? `<span>${hidden} ocultos</span>` : '')
+    + (S.selected.size ? `<span><b>${S.selected.size}</b> seleccionados</span><button type="button" class="btn danger" id="btnDelSel" title="Borrar las seleccionadas (Supr)">${svg('trash')}Borrar</button>` : '');
 }
+$('#stats').addEventListener('click', e => { if (e.target.closest('#btnDelSel')) deleteItems([...S.selected]); });
 let prevSel = new Set();
 function applySelection() {
   for (const [id, el] of S.rows) el.classList.toggle('sel', S.selected.has(id));
@@ -684,6 +687,80 @@ function undoLast() {
   if (b) revertBatch(b); else toast('No hay nada que deshacer en esta sesión (mira el historial)');
 }
 
+/* ------------------------------------------------------------------- borrar */
+// Adónde va cada fichero: papelera del sistema, «Archivos eliminados» de Nextcloud o, en servidores
+// sin papelera (SFTP, SMB…), a ninguna parte: eso se pregunta aparte y con el botón en rojo.
+async function deleteItems(ids) {
+  ids = [...new Set(ids)].filter(id => S.byId.has(id) && !S.saving.has(id));
+  if (!ids.length) return;
+  let modes;
+  try { ({ modes } = await api('/api/delete/plan', { method: 'POST', body: { ids } })); }
+  catch (err) { toast(`No se puede borrar: ${err.message}`, { err: true }); return; }
+  const soft = ids.filter(id => modes[id] !== 'permanent'), hard = ids.filter(id => modes[id] === 'permanent');
+  const what = n => n === ids.length && n === 1 ? `«${S.byId.get(ids[0]).name}»` : plural(n, 'elemento', 'elementos');
+  const nTrash = ids.filter(id => modes[id] === 'trash').length, nCloud = ids.filter(id => modes[id] === 'nextcloud').length;
+  let msg, ok;
+  if (!hard.length && !nCloud) { msg = `¿Mover ${what(ids.length)} a la papelera?`; ok = 'Mover a la papelera'; }
+  else if (!hard.length && !nTrash) { msg = `¿Borrar ${what(ids.length)}? ${ids.length === 1 ? 'Irá' : 'Irán'} a «Archivos eliminados» de Nextcloud, desde donde se pueden recuperar.`; ok = 'Borrar'; }
+  else if (!soft.length) { msg = `¿Borrar ${what(ids.length)} definitivamente? Este servidor no tiene papelera: no se podrán recuperar.`; ok = 'Borrar definitivamente'; }
+  else {
+    msg = `¿Borrar ${what(ids.length)}? ` + [nTrash && `${nTrash} irán a la papelera`, nCloud && `${nCloud} a «Archivos eliminados» de Nextcloud`,
+      `${hard.length} se borrarán definitivamente (su servidor no tiene papelera)`].filter(Boolean).join(', ') + '.';
+    ok = 'Borrar';
+  }
+  if (!await ask(msg, ok, { danger: true, focusOk: !hard.length })) return;
+  let left = await runDelete(soft, hard);
+  if (left.length && await ask(`${plural(left.length, 'elemento no se puede', 'elementos no se pueden')} mover a la papelera (${left[0].error}): ${left.slice(0, 3).map(r => r.name).join(', ')}${left.length > 3 ? '…' : ''}. ¿Borrarlos definitivamente? No se podrán recuperar.`, 'Borrar definitivamente', { danger: true })) {
+    left = await runDelete([], left.map(r => r.id));
+  }
+}
+async function runDelete(soft, hard) {
+  const ids = [...soft, ...hard];
+  for (const id of ids) S.saving.add(id);
+  renderList();
+  const t = toast(`Borrando ${plural(ids.length, 'elemento', 'elementos')}…`, { sticky: true, progress: true });
+  const gone = [], noTrash = [], errors = [];
+  let mode = null;
+  try {
+    const r = await api('/api/delete', { method: 'POST', body: { ids: soft, hard } });
+    const s = await pollJob(r.job, (d, n) => t.progress(d / n));
+    for (const res of s.results) {
+      if (res.ok) { gone.push(res.id); mode = mode || res.mode; } else if (res.no_trash) noTrash.push(res); else errors.push(`${res.name}: ${res.error}`);
+    }
+  } catch (err) { errors.push(err.message); }
+  t.close();
+  for (const id of ids) S.saving.delete(id);
+  forgetItems(gone);
+  if (gone.length) toast(plural(gone.length, 'elemento borrado', 'elementos borrados')
+    + ({ trash: ' (en la papelera)', nextcloud: ' (en «Archivos eliminados» de Nextcloud)' }[mode] || ''));
+  if (errors.length) toast(`No se pudo borrar ${plural(errors.length, 'fichero', 'ficheros')}: ${errors.slice(0, 3).join(' · ')}`, { err: true, timeout: 15000 });
+  return noTrash;
+}
+// Quita de la vista lo borrado. En la lista queda seleccionado el siguiente, para seguir con Supr.
+function forgetItems(ids) {
+  const gone = new Set(ids);
+  if (!gone.size) { renderList(); return; }
+  let next = null;
+  if (S.anchor && gone.has(S.anchor)) {
+    const vis = S.visible.map(i => i.id), i = vis.indexOf(S.anchor);
+    next = vis.slice(i + 1).find(id => !gone.has(id)) || vis.slice(0, i).reverse().find(id => !gone.has(id)) || null;
+  }
+  S.items = S.items.filter(it => !gone.has(it.id));
+  for (const id of gone) { S.byId.delete(id); S.selected.delete(id); prevSel.delete(id); }
+  if (next) { S.selected = new Set([next]); S.anchor = next; } else if (gone.has(S.anchor)) S.anchor = null;
+  if (mosaicPopup?.ids?.some(id => gone.has(id))) map.closePopup();
+  syncMarkers([...gone]);
+  renderList();
+  applySelection();
+  if (next) S.rows.get(next)?.scrollIntoView({ block: 'nearest' });
+  if (!viewer.hidden) {
+    const cur = V.ids[V.i], before = V.ids.slice(0, V.i).filter(id => gone.has(id)).length;
+    V.ids = V.ids.filter(id => !gone.has(id));
+    if (!V.ids.length) closeViewer();
+    else { V.i = Math.min(V.i - before, V.ids.length - 1); if (gone.has(cur)) showViewer(); else $('#vidx').textContent = V.ids.length > 1 ? `${V.i + 1} / ${V.ids.length}` : ''; }
+  }
+}
+
 /* ----------------------------------------------------------------- arrastre */
 let P = null;              // gesto en curso: {src, ids, x, y, active, target, ...}
 let suppressClick = false;
@@ -910,6 +987,7 @@ document.addEventListener('fullscreenchange', () => {
 $('.vclose').addEventListener('click', closeViewer);
 $('.vprev').addEventListener('click', () => stepViewer(-1));
 $('.vnext').addEventListener('click', () => stepViewer(1));
+$('#vdel').addEventListener('click', () => deleteItems([V.ids[V.i]]));
 $('#vcenter').addEventListener('click', () => { const it = S.byId.get(V.ids[V.i]); closeViewer(); focusOnMap(it); });
 vstage.addEventListener('click', e => { if (e.target === vstage) closeViewer(); });
 
@@ -925,14 +1003,15 @@ async function renderLog() {
     const r = await api('/api/log');
     $('#logPath').textContent = r.path;
     if (!r.batches.length) { box.innerHTML = '<p class="hint">Todavía no hay cambios.</p>'; return; }
-    const label = { set: 'Ubicadas', remove: 'Ubicación quitada', revert: 'Reversión' };
-    const ico = { set: 'pin', remove: 'pinoff', revert: 'undo' };
+    const label = { set: 'Ubicadas', remove: 'Ubicación quitada', revert: 'Reversión', delete: 'Borradas' };
+    const ico = { set: 'pin', remove: 'pinoff', revert: 'undo', delete: 'trash' };
+    const where = { trash: ' (a la papelera)', nextcloud: ' (a «Archivos eliminados» de Nextcloud)', permanent: ' (definitivamente)' };
     box.innerHTML = r.batches.map(b => `<div class="lb${b.reverted_by ? ' reverted' : ''}">
       <span class="ico ${b.action}">${svg(ico[b.action] || 'history')}</span>
-      <div class="body"><div class="t1">${label[b.action] || b.action} · ${plural(b.ok, 'fichero', 'ficheros')}${b.to ? ` → ${fmtLL(b.to.lat, b.to.lon)}` : ''}</div>
+      <div class="body"><div class="t1">${label[b.action] || b.action} · ${plural(b.ok, 'fichero', 'ficheros')}${b.to ? ` → ${fmtLL(b.to.lat, b.to.lon)}` : ''}${b.action === 'delete' ? where[b.mode] || '' : ''}</div>
       <div class="t2" title="${esc(b.dir)}">${new Date(b.ts).toLocaleString('es-ES')} · ${esc(b.dir)} · ${esc(b.files.join(', '))}${b.count > b.files.length ? '…' : ''}</div>
       ${b.errors ? `<div class="err">${plural(b.errors, 'error', 'errores')}</div>` : ''}</div>
-      ${b.ok ? (b.reverted_by ? '<span class="hint">Revertido</span>' : `<button class="btn" data-batch="${b.batch}">${svg('undo')}Revertir</button>`) : ''}
+      ${b.action === 'delete' ? '' : b.ok ? (b.reverted_by ? '<span class="hint">Revertido</span>' : `<button class="btn" data-batch="${b.batch}">${svg('undo')}Revertir</button>`) : ''}
     </div>`).join('');
     for (const btn of $$('button[data-batch]', box)) btn.addEventListener('click', async () => {
       btn.disabled = true;
@@ -1007,10 +1086,11 @@ function toast(msg, { err = false, action = null, sticky = false, progress = fal
   $('#toasts').append(el);
   return { close, progress(f) { if (bar) bar.style.width = Math.round(f * 100) + '%'; } };
 }
-function ask(msg, okLabel = 'Aceptar') {
+// danger: botón en rojo; focusOk: Intro acepta (si no, el foco queda en Cancelar).
+function ask(msg, okLabel = 'Aceptar', { danger = false, focusOk = false } = {}) {
   return new Promise(res => {
     const d = document.createElement('dialog');
-    d.innerHTML = `<div class="dlg"><p style="margin:0;line-height:1.5">${esc(msg)}</p><footer><span class="spacer"></span><button class="btn" value="no">Cancelar</button><button class="btn primary" value="yes">${esc(okLabel)}</button></footer></div>`;
+    d.innerHTML = `<div class="dlg"><p style="margin:0;line-height:1.5">${esc(msg)}</p><footer><span class="spacer"></span><button class="btn" value="no">Cancelar</button><button class="btn ${danger ? 'danger solid' : 'primary'}" value="yes"${focusOk ? ' autofocus' : ''}>${esc(okLabel)}</button></footer></div>`;
     document.body.append(d);
     d.addEventListener('close', () => { res(d.returnValue === 'yes'); d.remove(); });
     for (const b of $$('button', d)) b.addEventListener('click', () => d.close(b.value));
@@ -1020,14 +1100,15 @@ function ask(msg, okLabel = 'Aceptar') {
 
 /* ------------------------------------------------------------------ teclado */
 document.addEventListener('keydown', e => {
+  if ($('dialog[open]')) return;  // también sobre el visor (confirmación de borrar)
   if (!viewer.hidden) {
-    if (e.key === 'Escape') closeViewer();
+    if (e.key === 'Delete') { e.preventDefault(); deleteItems([V.ids[V.i]]); }
+    else if (e.key === 'Escape') closeViewer();
     else if (e.key === 'ArrowLeft') stepViewer(-1);
     else if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); stepViewer(1); }
     return;
   }
   if (P?.active && e.key === 'Escape') { endDrag(P); P = null; return; }
-  if ($('dialog[open]')) return;
   const inField = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || !!e.target.closest?.('#map');
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'z' && !inField) { e.preventDefault(); undoLast(); return; }
@@ -1036,6 +1117,7 @@ document.addEventListener('keydown', e => {
   if (inField) return;
   if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); S.selected = new Set(S.visible.map(i => i.id)); applySelection(); return; }
   if (e.key === 'Escape') { map.closePopup(); S.selected.clear(); applySelection(); return; }
+  if (e.key === 'Delete' && S.selected.size) { e.preventDefault(); deleteItems([...S.selected]); return; }
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(gridColumns()); return; }
   if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-gridColumns()); return; }
   if (S.view === 'grid' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); moveSelection(e.key === 'ArrowLeft' ? -1 : 1); return; }

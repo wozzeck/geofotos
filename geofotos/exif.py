@@ -407,5 +407,9 @@ class ScanCache:
             c.executemany("INSERT OR REPLACE INTO meta_v1 VALUES (?, ?, ?, ?)",
                           [(p, sz, mt, json.dumps(it)) for p, sz, mt, it in rows])
 
+    def forget(self, paths: list[str]):
+        with self.lock, sqlite3.connect(self.path, timeout=30) as c:
+            c.executemany("DELETE FROM meta_v1 WHERE path = ?", [(p,) for p in paths])
+
 
 CACHE = ScanCache(os.path.join(CACHE_DIR, "metadatos.sqlite"))

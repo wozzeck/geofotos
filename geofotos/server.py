@@ -289,7 +289,9 @@ def _job_status(jid: str, since: int):
     res = []
     for r in st["results"]:
         o = {"ok": r["ok"], "id": _id(r["path"]), "error": r.get("error"), "conflict": r.get("conflict"),
-             "name": os.path.basename(r["path"])}
+             "name": os.path.basename(r["path"]), "no_trash": r.get("no_trash"), "deleted": r.get("deleted"), "mode": r.get("mode")}
+        if r.get("deleted"):
+            CATALOG.pop(o["id"], None)
         if r.get("item"):
             o["item"] = _public(_register(r["item"], None, _mtime(r["path"])))
         res.append(o)
@@ -307,6 +309,34 @@ def _mtime(p: str) -> float:
 @app.get("/api/jobs/{jid}")
 def api_job(jid: str, since: int = 0):
     return _job_status(jid, since)
+
+
+class IdsReq(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/delete/plan")
+def api_delete_plan(req: IdsReq):
+    """Adónde iría cada fichero al borrarlo, para avisar antes: papelera, Nextcloud o para siempre."""
+    return {"modes": {i: changes.delete_mode(_item(i)["path"]) for i in req.ids}}
+
+
+class DeleteReq(BaseModel):
+    ids: list[str] = []   # a la papelera (o a «Archivos eliminados» de Nextcloud)
+    hard: list[str] = []  # definitivamente: el usuario ya lo ha confirmado
+
+
+def _loc(it: dict) -> dict | None:
+    return {"lat": it["lat"], "lon": it["lon"], "alt": it.get("alt")} if it.get("lat") is not None else None
+
+
+@app.post("/api/delete")
+def api_delete(req: DeleteReq):
+    soft, hard = [_item(i) for i in req.ids], [_item(i) for i in req.hard]
+    if not soft and not hard:
+        raise HTTPException(400, "Nada que borrar")
+    job = changes.start_delete([(it["path"], _loc(it)) for it in soft], [(it["path"], _loc(it)) for it in hard])
+    return {"job": job.id, "batch": job.batch}
 
 
 @app.get("/api/log")

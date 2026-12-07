@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -63,6 +64,8 @@ def batches(limit: int = 200) -> list[dict]:
             }
         b["count"] += 1
         b["ok" if e.get("ok") else "errors"] += 1
+        if e.get("mode"):
+            b.setdefault("mode", e["mode"])
         if len(b["files"]) < 6:
             b["files"].append(os.path.basename(e["path"]))
         b["dirs"].add(os.path.dirname(e["path"]))
@@ -148,16 +151,21 @@ class RemoteTimeout(RuntimeError):
     pass
 
 
-def _gio_copy(src: str, dst: str, size: int):
-    timeout = 60 + size / 300_000  # al menos 0,3 MB/s
+def _gio(args: list[str], timeout: float) -> tuple[int, str]:
+    """Ejecuta gio con un tiempo límite (un montaje GVFS colgado no debe bloquear la aplicación)."""
     try:
-        p = subprocess.run([GIO, "copy", src, dst], capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run([GIO, *args], capture_output=True, text=True, timeout=timeout,
                            stdin=subprocess.DEVNULL, env=dict(os.environ, LANG="C", LC_ALL="C", LANGUAGE="C"))
     except subprocess.TimeoutExpired:
         raise RemoteTimeout("El servidor remoto no responde: el montaje GVFS parece colgado. "
                             "Se puede reiniciar con gio mount -u -f <url> y volver a montar.") from None
-    if p.returncode != 0:
-        raise RuntimeError((p.stderr or p.stdout or "gio copy falló").strip())
+    return p.returncode, (p.stderr or p.stdout or "").strip()
+
+
+def _gio_copy(src: str, dst: str, size: int):
+    rc, out = _gio(["copy", src, dst], 60 + size / 300_000)  # al menos 0,3 MB/s
+    if rc != 0:
+        raise RuntimeError(out or "gio copy falló")
 
 
 def _apply_one(path: str, action: str, batch: str, lat=None, lon=None, restore=None, reverts=None) -> dict:
@@ -229,7 +237,8 @@ def start_change(paths: list[str], action: str, lat=None, lon=None) -> Job:
 
 
 def start_revert(batch: str, force: bool = False) -> Job:
-    entries = [e for e in read_log() if e["batch"] == batch and e.get("ok")]
+    # Un borrado no se revierte desde aquí: se recupera de la papelera.
+    entries = [e for e in read_log() if e["batch"] == batch and e.get("ok") and e.get("action") != "delete"]
     # Si un fichero aparece varias veces en el lote, manda su primer estado.
     seen, todo = set(), []
     for e in entries:
@@ -260,6 +269,76 @@ def start_revert(batch: str, force: bool = False) -> Job:
                     job.done += 1
                     continue
             r = _apply_one(p, "revert", job.batch, restore=e["before"].get("tags") or {}, reverts=batch)
+            r["path"] = p
+            job.results.append(r)
+            job.done += 1
+    return _start(job, work)
+
+
+# ------------------------------------------------------------------- borrar
+
+_NEXTCLOUD = re.compile(r"/remote\.php/(?:dav/files/[^/]+|webdav)(?:/|$)")
+_NO_TRASH = re.compile(r"not supported|trash director", re.I)
+
+
+def delete_mode(path: str) -> str:
+    """Adónde iría el fichero al borrarlo.
+
+    «trash»: papelera del sistema (`gio trash`; si el sistema de ficheros no la admite, se avisa).
+    «nextcloud»: un DELETE por WebDAV, que Nextcloud guarda en «Archivos eliminados».
+    «permanent»: otros montajes GVFS (SFTP, SMB, FTP, WebDAV genérico) no tienen papelera.
+    """
+    uri = gvfs_uri(path)
+    if uri is None:
+        return "trash"
+    if _via_copy(path) and _NEXTCLOUD.search(uri):
+        return "nextcloud"
+    return "permanent"
+
+
+def _delete_one(path: str, batch: str, hard: bool, loc: dict | None) -> dict:
+    with _file_lock(path):
+        mode = "permanent" if hard else delete_mode(path)
+        if mode == "permanent" and not hard:
+            return {"ok": False, "no_trash": True, "error": "El servidor no tiene papelera"}
+        uri = gvfs_uri(path)
+        entry = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "batch": batch,
+                 "action": "delete", "mode": mode, "path": path, "uri": uri, "before": loc}
+        try:
+            if not os.path.lexists(path):
+                raise FileNotFoundError("Ya no existe")
+            if mode == "trash":
+                rc, out = _gio(["trash", path], 120)
+                if rc != 0 and os.path.lexists(path):
+                    if _NO_TRASH.search(out):
+                        return {"ok": False, "no_trash": True, "error": out.splitlines()[-1]}
+                    raise RuntimeError(out or "gio trash falló")
+            elif uri:  # por el demonio de GVFS, no por FUSE
+                rc, out = _gio(["remove", uri], 120)
+                if rc != 0:
+                    raise RuntimeError(out or "gio remove falló")
+            else:
+                os.remove(path)
+            exif.CACHE.forget([path])
+            entry["ok"] = True
+            _append(entry)
+            return {"ok": True, "deleted": True, "mode": mode}
+        except Exception as e:
+            entry["ok"] = False
+            entry["error"] = str(e)
+            _append(entry)
+            return {"ok": False, "error": str(e)}
+
+
+def start_delete(soft: list[tuple[str, dict | None]], hard: list[tuple[str, dict | None]] = ()) -> Job:
+    """Borra ficheros. `soft`: a la papelera (o la de Nextcloud); los que no pueden ir vuelven con
+    `no_trash` sin tocarse. `hard`: definitivamente (sólo los que el usuario ha confirmado)."""
+    todo = [(p, loc, False) for p, loc in soft] + [(p, loc, True) for p, loc in hard]
+    job = Job(len(todo))
+
+    def work():
+        for p, loc, h in todo:
+            r = _delete_one(p, job.batch, h, loc)
             r["path"] = p
             job.results.append(r)
             job.done += 1

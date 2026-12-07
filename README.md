@@ -25,12 +25,14 @@ Crea `.venv/`, la orden `~/.local/bin/geofotos` y la entrada «GeoFotos» del me
 | Soltar encima de otra foto del mapa | Copia su ubicación exacta |
 | Clic en una foto de la lista | La selecciona y centra el mapa si está ubicada |
 | Clic en una foto del mapa o del mosaico, o doble clic en la lista | Pantalla completa (← → para pasar, Esc para salir) |
+| Supr, o el botón «Borrar» (junto a «N seleccionados» o en la pantalla completa) | Borra las seleccionadas o la que se está viendo, después de confirmarlo |
 
 - Lista: ordenar por fecha, nombre, tamaño, tipo o carpeta; filtrar por nombre; interruptor «Ocultar ubicadas»; selección múltiple con Ctrl y Mayús.
 - Vista de lista o de mosaico, con el tamaño de las miniaturas ajustable (deslizador o Ctrl + rueda sobre la lista). Cada vista recuerda su tamaño. En el mosaico, las flechas se mueven en las cuatro direcciones. Por encima de 150 px se piden miniaturas de 640 px; en una carpeta remota eso descarga la foto entera (≈0,8 s por foto en la LAN), y después queda en caché.
 - Mapa: OpenStreetMap, satélite (Esri), ortofoto PNOA e IGN (España), OpenTopoMap y CARTO claro/oscuro, más una capa de nombres. El buscador acepta lugares (Nominatim) o coordenadas `40.41, -3.70`.
 - Candado del mapa: bloquea la edición para que arrastrar desde una foto mueva el mapa.
 - Ctrl+Z deshace el último cambio de la sesión. El botón de historial permite revertir cualquier cambio anterior.
+- Borrar manda a la papelera del sistema. En Nextcloud, a «Archivos eliminados», desde donde se recupera. En servidores sin papelera (SFTP, SMB, FTP, WebDAV genérico), el aviso dice que es definitivo y el botón sale en rojo. Si la papelera falla (por ejemplo, en un disco sin papelera), no se borra nada hasta volver a confirmarlo.
 
 ## Carpetas remotas
 
@@ -50,7 +52,7 @@ En WebDAV (Nextcloud…) cada cambio descarga la foto con `gio copy`, la edita e
 
 ## Registro de cambios
 
-`~/.local/share/geofotos/cambios.jsonl` guarda una línea por fichero y cambio, con la fecha, la acción, la ruta (y la URI si es remota), la ubicación antes y después y **todas las etiquetas de ubicación previas**. Revertir un lote las restaura tal cual. Si el fichero cambió de sitio después de ese lote, la aplicación avisa antes de pisarlo. Cada reversión queda registrada como un cambio más, así que también se puede deshacer.
+`~/.local/share/geofotos/cambios.jsonl` guarda una línea por fichero y cambio, con la fecha, la acción, la ruta (y la URI si es remota), la ubicación antes y después y **todas las etiquetas de ubicación previas**. Revertir un lote las restaura tal cual. Los borrados también quedan registrados, pero no se revierten desde la aplicación: se recuperan de la papelera. Si el fichero cambió de sitio después de ese lote, la aplicación avisa antes de pisarlo. Cada reversión queda registrada como un cambio más, así que también se puede deshacer.
 
 Las miniaturas se guardan en caché en `~/.cache/geofotos/`; se puede borrar sin problema.
 
