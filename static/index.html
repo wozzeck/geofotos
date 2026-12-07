@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="geofotos-token" content="__TOKEN__">
+<title>GeoFotos</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/vendor/markercluster/MarkerCluster.css">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+</head>
+<body>
+<div id="app">
+  <main id="mapwrap">
+    <div id="map"></div>
+    <div id="search" class="search">
+      <input id="searchInput" type="search" placeholder="Buscar lugar o coordenadas (40.41, -3.70)" autocomplete="off">
+      <ul id="searchResults" hidden></ul>
+    </div>
+    <div id="coords"></div>
+  </main>
+  <div id="splitter" title="Arrastra para cambiar el ancho"></div>
+  <aside id="panel">
+    <header>
+      <div class="row">
+        <button id="btnOpen" class="btn primary" title="Abrir carpeta (Ctrl+O)"><i data-i="folder"></i>Abrir…</button>
+        <div id="dirLabel" class="dir" title="">Ninguna carpeta abierta</div>
+        <button id="btnReload" class="btn icon" title="Volver a leer la carpeta (F5)"><i data-i="refresh"></i></button>
+        <button id="btnLog" class="btn icon" title="Historial de cambios"><i data-i="history"></i></button>
+      </div>
+      <div class="row">
+        <select id="sort" title="Ordenar">
+          <option value="date-asc">Fecha ↑ (antiguas primero)</option>
+          <option value="date-desc">Fecha ↓ (recientes primero)</option>
+          <option value="name-asc">Nombre A→Z</option>
+          <option value="name-desc">Nombre Z→A</option>
+          <option value="size-desc">Tamaño (mayor primero)</option>
+          <option value="type">Tipo</option>
+          <option value="folder">Carpeta</option>
+        </select>
+        <label class="switch" title="Ocultar las fotos y vídeos que ya tienen ubicación">
+          <input type="checkbox" id="hideLocated"><span class="track"></span><span>Ocultar ubicadas</span>
+        </label>
+      </div>
+      <div class="row">
+        <input id="filter" type="search" placeholder="Filtrar por nombre…" autocomplete="off">
+        <div class="seg" role="group" aria-label="Vista">
+          <button type="button" id="viewList" title="Vista de lista"><i data-i="list"></i></button>
+          <button type="button" id="viewGrid" title="Vista de mosaico"><i data-i="grid"></i></button>
+        </div>
+        <input id="thumbSize" type="range" step="1" title="Tamaño de las miniaturas (también Ctrl + rueda sobre la lista)" aria-label="Tamaño de las miniaturas">
+      </div>
+      <div id="stats" class="stats"></div>
+    </header>
+    <div id="list" tabindex="0"></div>
+    <div id="listEmpty" class="empty" hidden></div>
+    <div id="dropHint"><i data-i="pinoff"></i><span>Suelta para quitar la ubicación</span></div>
+    <div id="scanOverlay" hidden><div class="spinner"></div><div id="scanText">Leyendo…</div></div>
+  </aside>
+</div>
+
+<div id="viewer" hidden>
+  <div class="vstage" id="vstage">
+    <video id="vvid" controls playsinline></video>
+    <div id="vmsg"></div>
+  </div>
+  <button class="vbtn vprev" title="Anterior (←)"><i data-i="left"></i></button>
+  <button class="vbtn vnext" title="Siguiente (→)"><i data-i="right"></i></button>
+  <button class="vbtn vclose" title="Cerrar (Esc)"><i data-i="x"></i></button>
+  <div class="vbar">
+    <span id="vname"></span>
+    <span id="vdate"></span>
+    <span id="vloc"></span>
+    <span class="spacer"></span>
+    <button id="vcenter" class="btn"><i data-i="pin"></i>Ver en el mapa</button>
+    <span id="vidx"></span>
+  </div>
+</div>
+
+<dialog id="dlgOpen">
+  <form method="dialog" class="dlg">
+    <h2>Abrir carpeta</h2>
+    <div id="places" class="places"></div>
+    <div class="pathrow">
+      <button type="button" id="btnUp" class="btn icon" title="Subir un nivel"><i data-i="up"></i></button>
+      <input id="pathInput" type="text" spellcheck="false" placeholder="/ruta/a/la/carpeta">
+      <button type="button" id="btnGo" class="btn">Ir</button>
+    </div>
+    <div id="dirInfo" class="dirinfo"></div>
+    <ul id="dirList" class="dirlist"></ul>
+    <details id="remoteBox" class="remote">
+      <summary><i data-i="server"></i>Conectar a un servidor (SSH, SMB, WebDAV, FTP…)</summary>
+      <div class="pathrow">
+        <input id="urlInput" type="text" spellcheck="false" placeholder="sftp://usuario@servidor/ruta">
+        <button type="button" id="btnMount" class="btn">Conectar</button>
+      </div>
+      <p class="hint">Ejemplos: <code>sftp://usuario@nas.local/fotos</code> · <code>smb://nas/fotos</code> · <code>davs://nube.ejemplo.org/remote.php/dav/files/usuario</code> · <code>ftp://servidor/</code>. Se monta con GVFS, igual que desde el gestor de archivos.</p>
+      <div id="mountPrompt" class="mountprompt" hidden>
+        <pre id="mountQuestion"></pre>
+        <div class="pathrow">
+          <input id="mountAnswer" type="text" autocomplete="off">
+          <button type="button" id="btnAnswer" class="btn primary">Enviar</button>
+          <button type="button" id="btnMountCancel" class="btn">Cancelar</button>
+        </div>
+      </div>
+      <div id="mountStatus" class="hint"></div>
+    </details>
+    <div id="recent" class="recent"></div>
+    <footer>
+      <label class="check"><input type="checkbox" id="chkRecursive"> Incluir subcarpetas</label>
+      <span class="spacer"></span>
+      <button type="button" id="btnCancelOpen" class="btn">Cancelar</button>
+      <button type="button" id="btnDoOpen" class="btn primary">Abrir esta carpeta</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="dlgLog">
+  <div class="dlg">
+    <h2>Historial de cambios</h2>
+    <p class="hint">Cada cambio guarda las etiquetas de ubicación anteriores en <code id="logPath"></code>. Revertir un lote deja los ficheros como estaban antes de él (y queda registrado como un cambio más).</p>
+    <div id="logList" class="loglist"></div>
+    <footer><span class="spacer"></span><button type="button" class="btn" id="btnCloseLog">Cerrar</button></footer>
+  </div>
+</dialog>
+
+<div id="toasts"></div>
+<div id="ghost" hidden></div>
+
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/vendor/markercluster/leaflet.markercluster.js"></script>
+<script src="/static/app.js?v=__V__"></script>
+</body>
+</html>
